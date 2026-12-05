@@ -2,8 +2,10 @@
 //
 // Strategy: single-position trend following on ETH/SOL/RAY quoted in BTC. The 0.3% fee per
 // trade (0.6% round trip) punishes churn, so the bot trades rarely: it only enters the
-// strongest asset when its 6-step EMA is above its 24-step EMA by 0.2% AND its 32-step
-// (8h) momentum exceeds +1%, sizing the buy at 40% of total holdings. It exits the whole
+// strongest asset when its 6-step EMA is above its 24-step EMA by 0.2%, its 32-step
+// (8h) momentum exceeds +1% AND its 8-step (2h) momentum is still positive — the short
+// confirmation stops it buying on a stale 8h signal after price has already rolled over.
+// It sizes the buy at 40% of total holdings. It exits the whole
 // position when the EMA spread flips below -0.2%, price falls 4% from its post-entry peak
 // close (trailing stop), or 2% below the entry reference close (hard stop). After an exit
 // it cools down for 16 steps (4h) before re-entering. Deterministic, no randomness.
@@ -16,6 +18,7 @@ const STEP_MS = 15 * 60_000;
 const FAST = 6;
 const SLOW = 24;
 const MOM_L = 32;
+const SHORT_L = 8;
 const MOM_THR = 0.01;
 const EMA_THR = 0.002;
 const BUY_PCT = 40;
@@ -66,6 +69,8 @@ function decide(line: string): object {
   let s = assets.get(asset);
   if (s === undefined) assets.set(asset, (s = { emaFast: null, emaSlow: null, closes: [] }));
   s.closes.push(px);
+  // Only the last MOM_L + 1 closes are ever read; keep history bounded.
+  if (s.closes.length > MOM_L + 1) s.closes.splice(0, s.closes.length - (MOM_L + 1));
   const kf = 2 / (FAST + 1);
   const ks = 2 / (SLOW + 1);
   s.emaFast = s.emaFast === null ? px : s.emaFast + kf * (px - s.emaFast);
@@ -98,7 +103,8 @@ function decide(line: string): object {
   if (position !== null || now < coolUntilT || s.closes.length <= MOM_L) return HOLD;
 
   const mom = px / s.closes[s.closes.length - 1 - MOM_L] - 1;
-  if ((s.emaFast as number) > (s.emaSlow as number) * (1 + EMA_THR) && mom > MOM_THR) {
+  const momShort = px / s.closes[s.closes.length - 1 - SHORT_L] - 1;
+  if ((s.emaFast as number) > (s.emaSlow as number) * (1 + EMA_THR) && mom > MOM_THR && momShort > 0) {
     // Enter only the strongest asset by 32-step momentum among those with enough history.
     for (const [other, os] of assets) {
       if (other === asset || os.closes.length <= MOM_L) continue;
